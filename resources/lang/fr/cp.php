@@ -3,7 +3,7 @@
 return [
 
     'title' => 'ImageOptimizer',
-    'description' => 'Optimiser toutes vos images existantes et videz le cache de Glide',
+    'description' => 'Optimiser toutes vos images existantes',
     'report' => 'Rapport des économies',
     'settings' => 'Paramètres',
     'asset' => 'Optimiser les images',

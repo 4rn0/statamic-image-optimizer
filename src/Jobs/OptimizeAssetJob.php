@@ -15,6 +15,9 @@ class OptimizeAssetJob implements ShouldQueue
 
     use Dispatchable, InteractsWithQueue, Queueable;
 
+    // Two optimizers of 60 seconds each, plus waiting for the lock.
+    public $timeout = 150;
+
     /**
      * @param string $assetId
      * @param string|null $run Bulk run to report progress to

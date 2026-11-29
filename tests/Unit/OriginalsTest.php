@@ -85,8 +85,41 @@ class OriginalsTest extends TestCase
         (new ImageOptimizer)->optimizeAsset($asset);
 
         $this->assertNull($this->original());
-        $this->assertSame(70, Storage::disk('test')->size('image.png'));
+        $this->assertSame(1070, Storage::disk('test')->size('image.png'));
         $this->assertSame(2000, Asset::find('test::image.png')->get('imageoptimizer')['original_size']);
+
+    }
+
+    public function test_a_smaller_file_without_an_original_is_not_optimized_again()
+    {
+
+        Settings::save(['originals' => false]);
+
+        // Halves whatever it gets: a second run would halve the optimized file again
+        $this->useOptimizer('head', '-c $(($(wc -c < :file) / 2)) :file > :temp');
+
+        $optimizer = new ImageOptimizer;
+
+        $optimizer->optimizeAsset($this->makeImage());
+        $optimizer->optimizeAsset(Asset::find('test::image.png'));
+
+        $this->assertSame(535, Storage::disk('test')->size('image.png'));
+        $this->assertSame(535, Asset::find('test::image.png')->get('imageoptimizer')['current_size']);
+
+    }
+
+    public function test_a_discarded_original_ends_optimizing_again()
+    {
+
+        $this->useOptimizer('head', '-c $(($(wc -c < :file) / 2)) :file > :temp');
+
+        $optimizer = new ImageOptimizer;
+
+        $optimizer->optimizeAsset($this->makeImage());
+        $optimizer->discardOriginal(Asset::find('test::image.png'));
+        $optimizer->optimizeAsset(Asset::find('test::image.png'));
+
+        $this->assertSame(535, Storage::disk('test')->size('image.png'));
 
     }
 

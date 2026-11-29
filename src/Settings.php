@@ -2,7 +2,6 @@
 
 namespace Arnohoogma\StatamicImageOptimizer;
 
-use Statamic\Contracts\Assets\AssetContainer;
 use Statamic\Facades\Addon;
 use Statamic\Facades\Blueprint;
 use Statamic\Facades\YAML;
@@ -52,17 +51,15 @@ class Settings
     const PERMISSION = 'edit ImageOptimizer optimizers';
 
     /**
-     * All settings for one asset container: what was saved in the control panel over the defaults.
-     * The container is not used yet; per-container settings plug in here.
+     * All settings: what was saved in the control panel over the defaults
      *
-     * @param \Statamic\Contracts\Assets\AssetContainer|null $container
      * @return array
      */
-    public static function for(?AssetContainer $container = null)
+    public static function for()
     {
 
         $settings = static::DEFAULTS;
-        $saved = static::saved();
+        $saved = Addon::get(static::PACKAGE)?->settings()->raw() ?? [];
 
         foreach (static::EDITABLE as $key) {
 
@@ -82,13 +79,12 @@ class Settings
      * One setting
      *
      * @param string $key
-     * @param \Statamic\Contracts\Assets\AssetContainer|null $container
      * @return mixed
      */
-    public static function get($key, ?AssetContainer $container = null)
+    public static function get($key)
     {
 
-        return static::for($container)[$key] ?? null;
+        return static::for()[$key] ?? null;
 
     }
 
@@ -116,7 +112,8 @@ class Settings
 
     /**
      * Save values from the form, keeping the keys the form did not carry (the optimizers section
-     * of a user without the permission)
+     * of a user without the permission). Only what differs from the defaults is stored, so a
+     * later change to the defaults still reaches the site.
      *
      * @param array $values
      */
@@ -125,38 +122,25 @@ class Settings
 
         $settings = Addon::get(static::PACKAGE)->settings();
 
-        $settings->set(array_merge($settings->raw(), $values))->save();
+        $values = collect(array_merge($settings->raw(), $values))
+            ->reject(fn ($value, $key) => array_key_exists($key, static::DEFAULTS) && static::cast($value, static::DEFAULTS[$key]) == static::DEFAULTS[$key])
+            ->all();
+
+        $settings->set($values)->save();
 
     }
 
     /**
-     * Settings saved in the control panel (resources/addons/statamic-image-optimizer.yaml)
-     *
-     * @return array
-     */
-    private static function saved()
-    {
-
-        return Addon::get(static::PACKAGE)?->settings()->raw() ?? [];
-
-    }
-
-    /**
-     * Keep the type of the default; the YAML may hold "1", "true" or "85"
+     * Keep the type of the default; the YAML may hold "1" or "true"
      *
      * @param mixed $value
-     * @param mixed $default
-     * @return mixed
+     * @param bool|array $default
+     * @return bool|array
      */
     private static function cast($value, $default)
     {
 
-        return match (true) {
-            is_bool($default) => filter_var($value, FILTER_VALIDATE_BOOLEAN),
-            is_int($default) => (int) $value,
-            is_array($default) => array_values((array) $value),
-            default => $value,
-        };
+        return is_bool($default) ? filter_var($value, FILTER_VALIDATE_BOOLEAN) : array_values((array) $value);
 
     }
 

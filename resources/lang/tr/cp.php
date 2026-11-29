@@ -3,7 +3,7 @@
 return [
 
     'title' => 'Görsel Optimizasyonu',
-    'description' => 'Mevcut tüm görsel varlıklarınızı optimize edin ve Glide önbelleğini temizleyin.',
+    'description' => 'Mevcut tüm görsel varlıklarınızı optimize edin.',
     'report' => 'Tasarruf raporu',
     'settings' => 'Ayarlar',
     'asset' => 'Varlıkları Optimize Et',

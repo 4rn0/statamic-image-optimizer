@@ -12,17 +12,17 @@ use Illuminate\Support\Str;
 use Statamic\CP\PublishForm;
 use Statamic\Facades\User;
 use Statamic\Http\Controllers\CP\CpController;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Http\Request;
 use Statamic\Facades\Asset;
-use Statamic\Facades\Glide;
+use Statamic\Facades\AssetContainer;
 use Statamic\Facades\Utility;
 use Inertia\Inertia;
 
-class ImageOptimizerController extends CpController {
+class ImageOptimizerController extends CpController
+{
 
-	public function index(Request $request)
-	{
+    public function index()
+    {
 
         $optimizer = new ImageOptimizer();
 
@@ -52,7 +52,7 @@ class ImageOptimizerController extends CpController {
         $this->authorize('edit', $asset);
 
         $optimizer = new ImageOptimizer();
-    	$asset = $optimizer->optimizeAsset($asset);
+        $asset = $optimizer->optimizeAsset($asset);
 
         // Listeners write on their own instance, so read it back before serializing.
         $asset = Asset::find($asset->id());
@@ -65,17 +65,11 @@ class ImageOptimizerController extends CpController {
 
         }
 
-        if ($request->has('clearcache')) {
-
-            Glide::clearAsset($asset);
-
-        }
-
-    	return response()->json($response);
+        return response()->json($response);
 
     }
 
-    public function revert(Request $request, $asset)
+    public function revert($asset)
     {
 
         $asset = Asset::find(base64_decode($asset));
@@ -115,6 +109,7 @@ class ImageOptimizerController extends CpController {
 
         Cache::put('imageoptimizer::run::' . $run . '::total', $assets->count(), now()->addDay());
         Cache::put('imageoptimizer::run::' . $run . '::done', 0, now()->addDay());
+        Cache::put('imageoptimizer::run::' . $run . '::failed', 0, now()->addDay());
 
         $assets->each(fn ($asset) => OptimizeAssetJob::dispatch($asset->id(), $run));
 
@@ -123,7 +118,7 @@ class ImageOptimizerController extends CpController {
     }
 
     /**
-     * Progress of a bulk run; clears the Glide cache and rebuilds the report once it is done
+     * Progress of a bulk run; rebuilds the report once it is done
      */
     public function progress($run)
     {
@@ -139,9 +134,7 @@ class ImageOptimizerController extends CpController {
 
         if ($done >= $total) {
 
-            if (Cache::add('imageoptimizer::run::' . $run . '::cleared', true, now()->addDay())) {
-
-                Artisan::call('statamic:glide:clear');
+            if (Cache::add('imageoptimizer::run::' . $run . '::reported', true, now()->addDay())) {
 
                 Report::build();
 
@@ -161,13 +154,15 @@ class ImageOptimizerController extends CpController {
     public function export()
     {
 
-        return response()->streamDownload(function () {
+        $containers = AssetContainer::all()->filter(fn ($container) => User::current()->can('view', $container));
+
+        return response()->streamDownload(function () use ($containers) {
 
             $output = fopen('php://output', 'w');
 
             fputcsv($output, ['container', 'path', 'original_size', 'current_size', 'saved', 'percent', 'optimized_at', 'original_kept'], escape: '');
 
-            foreach (Report::rows() as $row) {
+            foreach (Report::rows($containers) as $row) {
 
                 fputcsv($output, $row, escape: '');
 

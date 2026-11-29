@@ -4,7 +4,9 @@ namespace Tests\Unit;
 
 use Arnohoogma\StatamicImageOptimizer\ImageOptimizer;
 use Arnohoogma\StatamicImageOptimizer\Settings;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
+use Statamic\Events\GlideAssetCacheCleared;
 use Statamic\Facades\Asset;
 use Tests\TestCase;
 
@@ -67,6 +69,7 @@ class OptimizeAssetTest extends TestCase
         (new ImageOptimizer)->optimizeAsset($asset);
 
         $this->assertSame($this->png(), Storage::disk('test')->get('image.png'));
+        $this->assertSame(1070, Asset::find('test::image.png')->get('imageoptimizer')['current_size']);
 
     }
 
@@ -80,6 +83,69 @@ class OptimizeAssetTest extends TestCase
         (new ImageOptimizer)->optimizeAsset($asset);
 
         $this->assertSame($this->png(), Storage::disk('test')->get('image.png'));
+
+    }
+
+    public function test_an_image_whose_optimizer_could_not_run_stays_new()
+    {
+
+        $this->useOptimizer('definitely-not-installed-anywhere', ':file');
+
+        (new ImageOptimizer)->optimizeAsset($this->makeImage());
+
+        $this->assertNull(Asset::find('test::image.png')->get('imageoptimizer'));
+
+        // Installed since
+        $this->useOptimizer('head', '-c 70 :file > :temp');
+
+        (new ImageOptimizer)->optimizeAsset(Asset::find('test::image.png'));
+
+        $this->assertSame(70, Asset::find('test::image.png')->get('imageoptimizer')['current_size']);
+
+    }
+
+    public function test_an_animated_png_is_left_alone()
+    {
+
+        // An acTL chunk right after IHDR is what makes a PNG animated
+        $data = pack('NN', 1, 0);
+        $animated = substr($this->png(), 0, 33) . pack('N', 8) . 'acTL' . $data . pack('N', crc32('acTL' . $data)) . substr($this->png(), 33);
+
+        Storage::disk('test')->put('animated.png', $animated);
+        $asset = tap(\Statamic\Facades\AssetContainer::find('test')->makeAsset('animated.png'))->save();
+
+        (new ImageOptimizer)->optimizeAsset($asset);
+
+        $this->assertSame($animated, Storage::disk('test')->get('animated.png'));
+
+        $temp = tempnam(sys_get_temp_dir(), 'png');
+
+        file_put_contents($temp, $animated);
+        $this->assertTrue((new ImageOptimizer)->isAnimatedPng($temp));
+
+        file_put_contents($temp, $this->png());
+        $this->assertFalse((new ImageOptimizer)->isAnimatedPng($temp));
+
+        unlink($temp);
+
+    }
+
+    public function test_the_glide_cache_of_the_asset_is_only_cleared_when_the_file_changed()
+    {
+
+        Event::fake([GlideAssetCacheCleared::class]);
+
+        $this->useOptimizer('cat', ':file :file > :temp');
+
+        (new ImageOptimizer)->optimizeAsset($this->makeImage());
+
+        Event::assertNotDispatched(GlideAssetCacheCleared::class);
+
+        $this->useOptimizer('head', '-c 70 :file > :temp');
+
+        (new ImageOptimizer)->optimizeAsset(Asset::find('test::image.png'));
+
+        Event::assertDispatched(GlideAssetCacheCleared::class, fn ($event) => $event->asset->id() === 'test::image.png');
 
     }
 

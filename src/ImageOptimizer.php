@@ -8,11 +8,9 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Statamic\Contracts\Assets\Asset;
-use Statamic\Facades\AssetContainer;
 use Statamic\Facades\Glide;
-use Symfony\Component\Process\Exception\ProcessSignaledException;
+use Symfony\Component\Process\Exception\ExceptionInterface as ProcessException;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
-use Symfony\Component\Process\Exception\RuntimeException as ProcessRuntimeException;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
@@ -44,9 +42,11 @@ class ImageOptimizer
 
             $data = $asset->get('imageoptimizer', []);
             $filesystem = $asset->disk()->filesystem();
-            $settings = Settings::for($asset->container());
+            $settings = Settings::for();
 
-            if (isset($data['original']) && !$filesystem->exists($data['original'])) {
+            $gone = isset($data['original']) && !$filesystem->exists($data['original']);
+
+            if ($gone) {
 
                 unset($data['original']);
 
@@ -59,10 +59,24 @@ class ImageOptimizer
 
             }
 
+            // So would one on a file that got smaller and has no original to start from.
+            if (!isset($data['original']) && ($data['current_size'] ?? 0) < ($data['original_size'] ?? 0)) {
+
+                if ($gone) {
+
+                    $asset->set('imageoptimizer', $data);
+                    $asset->save();
+
+                }
+
+                return;
+
+            }
+
             // An edit is optimized from its own bytes.
             $source = empty($data['edited']) ? ($data['original'] ?? null) : null;
 
-            // Copied right before the first smaller result replaces the file, so AVIF and the like get no copy.
+            // Copied right before the first smaller result replaces the file: AVIF gets no copy.
             $keep = $settings['originals'] && !isset($data['original']) && empty($data['edited'])
                 && ($data['original_size'] ?? null) === ($data['current_size'] ?? null);
 
@@ -72,12 +86,26 @@ class ImageOptimizer
 
             } : null);
 
+            // An optimizer could not run: leave the image for a later run.
+            if (!$sizes['ran'] && !$sizes['replaced']) {
+
+                return;
+
+            }
+
             $data['original_size'] ??= $sizes['before'];
             $data['current_size'] = $sizes['after'];
             $data['optimized_at'] = now()->timestamp;
 
             $asset->set('imageoptimizer', $data);
             $asset->save();
+
+            // Its manipulations were made from the old bytes.
+            if ($sizes['replaced']) {
+
+                Glide::clearAsset($asset);
+
+            }
 
             Report::touch();
 
@@ -160,20 +188,24 @@ class ImageOptimizer
     public function discardOriginal(Asset $asset)
     {
 
-        $data = $asset->get('imageoptimizer', []);
+        $this->locked($asset, function () use ($asset) {
 
-        if (isset($data['original'])) {
+            $data = $asset->get('imageoptimizer', []);
 
-            $this->deleteOriginal($asset);
+            if (isset($data['original'])) {
 
-            unset($data['original']);
+                $this->deleteOriginal($asset);
 
-            $asset->set('imageoptimizer', $data);
-            $asset->save();
+                unset($data['original']);
 
-            Report::touch();
+                $asset->set('imageoptimizer', $data);
+                $asset->save();
 
-        }
+                Report::touch();
+
+            }
+
+        });
 
         return $asset;
 
@@ -233,10 +265,7 @@ class ImageOptimizer
 
         }
 
-        // Asset manipulations live in containers/{container}/{asset path}/{hash}/{file}
-        $container = str_starts_with($path, 'containers/') ? AssetContainer::find(explode('/', $path)[1]) : null;
-
-        $this->optimizeFile(Glide::cacheDisk(), $path, Settings::for($container));
+        $this->optimizeFile(Glide::cacheDisk(), $path, Settings::for());
 
         $store->forever($key, true);
 
@@ -279,7 +308,7 @@ class ImageOptimizer
      * @param array $settings
      * @param string|null $source
      * @param callable|null $beforeReplace runs when a smaller result is about to replace the file
-     * @return array ['before' => int, 'after' => int]
+     * @return array ['before' => int, 'after' => int, 'replaced' => bool, 'ran' => bool]
      */
     private function optimizeFile(Filesystem $filesystem, $path, array $settings, $source = null, ?callable $beforeReplace = null)
     {
@@ -292,7 +321,9 @@ class ImageOptimizer
 
             $before = filesize($temp);
 
-            $this->optimizePath($temp, $settings);
+            $ran = $this->attemptOptimization($temp, $settings);
+
+            clearstatcache(true, $temp);
 
             $after = filesize($temp);
 
@@ -306,11 +337,11 @@ class ImageOptimizer
 
                 $this->upload($temp, $filesystem, $path);
 
-                return ['before' => $before, 'after' => $after];
+                return ['before' => $before, 'after' => $after, 'replaced' => true, 'ran' => $ran];
 
             }
 
-            return ['before' => $before, 'after' => $filesystem->size($path)];
+            return ['before' => $before, 'after' => $filesystem->size($path), 'replaced' => false, 'ran' => $ran];
 
         } finally {
 
@@ -366,25 +397,7 @@ class ImageOptimizer
 
         }
 
-        return Cache::lock('imageoptimizer::lock::' . $asset->id(), 120)->block(30, $callback);
-
-    }
-
-    /**
-     * Optimize image by local path
-     *
-     * @param string $path
-     * @param array $settings
-     */
-    private function optimizePath($path, array $settings)
-    {
-
-        if (file_exists($path)) {
-
-            $this->attemptOptimization($path, $settings);
-            clearstatcache(true, $path);
-
-        }
+        return Cache::lock('imageoptimizer::lock::' . $asset->id(), 180)->block(30, $callback);
 
     }
 
@@ -393,19 +406,30 @@ class ImageOptimizer
      *
      * @param string $path
      * @param array $settings
+     * @return bool whether every optimizer for this file could run
      */
     private function attemptOptimization($path, array $settings)
     {
 
         $optimizers = $settings['optimizers'];
         $filetype = mime_content_type($path);
+        $ran = true;
 
         // Re-encoding would make lossless WebP lossy, and cwebp cannot read animations anyway
         if ($filetype === 'image/webp' && $this->isLosslessOrAnimatedWebp($path)) {
 
             $this->log('ImageOptimizer: skipped lossless or animated WebP');
 
-            return;
+            return $ran;
+
+        }
+
+        // pngquant keeps the first frame only
+        if ($filetype === 'image/png' && $this->isAnimatedPng($path)) {
+
+            $this->log('ImageOptimizer: skipped animated PNG');
+
+            return $ran;
 
         }
 
@@ -418,6 +442,8 @@ class ImageOptimizer
                 if (!$binary = $this->findBinary($optimizer['executable'])) {
 
                     $this->log('ImageOptimizer: no executable found for ' . $optimizer['executable']);
+
+                    $ran = false;
 
                     continue;
 
@@ -432,7 +458,7 @@ class ImageOptimizer
 
                 }
 
-                $this->optimize($command, function() use ($tempfile, $path) {
+                $ran = $this->optimize($command, function() use ($tempfile, $path) {
 
                     if ($tempfile && filesize($tempfile)) {
 
@@ -440,7 +466,7 @@ class ImageOptimizer
 
                     }
 
-                });
+                }) && $ran;
 
                 if ($tempfile) {
 
@@ -451,6 +477,8 @@ class ImageOptimizer
             }
 
         }
+
+        return $ran;
 
     }
 
@@ -514,6 +542,52 @@ class ImageOptimizer
     }
 
     /**
+     * An animated PNG has an acTL chunk before its image data
+     *
+     * @param string $path
+     * @return bool
+     */
+    public function isAnimatedPng($path)
+    {
+
+        $handle = fopen($path, 'rb');
+
+        try {
+
+            fseek($handle, 8);
+
+            while (strlen($chunk = fread($handle, 8)) === 8) {
+
+                $type = substr($chunk, 4);
+
+                if ($type === 'acTL') {
+
+                    return true;
+
+                }
+
+                if ($type === 'IDAT') {
+
+                    return false;
+
+                }
+
+                // The data and its CRC
+                fseek($handle, unpack('N', $chunk)[1] + 4, SEEK_CUR);
+
+            }
+
+            return false;
+
+        } finally {
+
+            fclose($handle);
+
+        }
+
+    }
+
+    /**
      * Where an optimizer's binary is and whether it works: found, bundled, broken or missing
      *
      * @param string $executable
@@ -551,7 +625,7 @@ class ImageOptimizer
         $bundled = $this->findBundledBinary($name);
         $binary = basename($name);
 
-        return $finder->find($binary, $this->executable($bundled), Settings::get('paths') ?? []);
+        return $finder->find($binary, $this->executable($bundled), Settings::get('paths'));
 
     }
 
@@ -620,14 +694,14 @@ class ImageOptimizer
     private function probe($binary)
     {
 
-        $process = new Process([$binary, '--version']);
-        $process->setTimeout(5);
-
+        // The constructor throws when proc_open is disabled.
         try {
 
+            $process = new Process([$binary, '--version']);
+            $process->setTimeout(5);
             $process->run();
 
-        } catch (ProcessSignaledException|ProcessTimedOutException|ProcessRuntimeException $e) {
+        } catch (ProcessException $e) {
 
             Log::warning('ImageOptimizer: ' . $binary . ' cannot run: ' . $e->getMessage());
 
@@ -677,22 +751,28 @@ class ImageOptimizer
      * Execute optimizer command
      *
      * @param string $command
-     * @param \Closure|null $callback
-     * @return bool $result
+     * @param \Closure $callback
+     * @return bool whether the optimizer could run, successful or not
      */
-    private function optimize($command, $callback = null)
+    private function optimize($command, $callback)
     {
 
-        $process = Process::fromShellCommandline($command);
-
-        $process->setTimeout(60);
-        $process->enableOutput();
-
+        // The constructor throws when proc_open is disabled.
         try {
 
+            $process = Process::fromShellCommandline($command);
+
+            $process->setTimeout(60);
+            $process->enableOutput();
             $process->run();
 
-        } catch (ProcessSignaledException|ProcessTimedOutException $e) {
+        } catch (ProcessTimedOutException $e) {
+
+            Log::warning('ImageOptimizer: ' . $e->getMessage());
+
+            return true;
+
+        } catch (ProcessException $e) {
 
             Log::warning('ImageOptimizer: ' . $e->getMessage());
 
@@ -700,7 +780,7 @@ class ImageOptimizer
 
         }
 
-        if ($process->isSuccessful() && is_callable($callback)) {
+        if ($process->isSuccessful()) {
 
             $callback();
 
@@ -711,7 +791,8 @@ class ImageOptimizer
         $this->log('ImageOptimizer command: ' . $command);
         $this->log($output);
 
-        return $process->isSuccessful();
+        // 126 = not executable, 127 = not found. Any other exit code means it ran.
+        return !in_array($process->getExitCode(), [126, 127]);
 
     }
 
@@ -719,14 +800,13 @@ class ImageOptimizer
      * Log optimizations
      *
      * @param string $message
-     * @param array $context
      */
-    private function log($message, $context = [])
+    private function log($message)
     {
 
         if (Settings::get('log')) {
 
-            Log::info($message, $context);
+            Log::info($message);
 
         }
 

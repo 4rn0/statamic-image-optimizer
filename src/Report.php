@@ -84,12 +84,13 @@ class Report
     /**
      * One row per image, for the CSV export
      *
+     * @param iterable $containers
      * @return \Generator
      */
-    public static function rows()
+    public static function rows($containers)
     {
 
-        foreach (AssetContainer::all() as $container) {
+        foreach ($containers as $container) {
 
             foreach ($container->assets()->filter->isImage() as $asset) {
 

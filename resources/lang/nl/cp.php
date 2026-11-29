@@ -3,7 +3,7 @@
 return [
 
     'title' => 'ImageOptimizer',
-    'description' => 'Optimaliseer al je bestaande afbeeldingen en leeg de Glide-cache.',
+    'description' => 'Optimaliseer al je bestaande afbeeldingen.',
     'report' => 'Besparingsrapport',
     'settings' => 'Instellingen',
     'asset' => 'Assets optimaliseren',

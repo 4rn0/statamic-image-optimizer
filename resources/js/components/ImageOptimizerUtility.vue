@@ -2,7 +2,6 @@
 
     <div class="flex flex-col gap-8">
 
-    <!-- One flex child, or the page gap opens up between header and loader -->
     <div>
     <ui-header :title="__('imageoptimizer::cp.title')" icon="assets">
         <div v-if="!busy" class="flex gap-2 imageoptimizer-no-print">
@@ -101,6 +100,7 @@
 <script>
 
 import { useBytes } from '../composables/useBytes.js';
+import { router } from '@statamic/cms/inertia';
 
 export default {
 
@@ -123,6 +123,7 @@ export default {
             list: [],
             index: 0,
             total: 0,
+            failed: 0,
             run: null,
             timer: null,
 
@@ -213,6 +214,7 @@ export default {
                 this.list = response.data.images;
                 this.total = this.list.length;
                 this.index = 0;
+                this.failed = 0;
 
                 this.total ? this.next() : this.finish(this.figures);
 
@@ -224,20 +226,41 @@ export default {
         next() {
 
             const last = this.index === this.list.length - 1;
-            const url = cp_url('utilities/imageoptimizer/' + utf8btoa(this.list[this.index]) + '?clearcache=1' + (last ? '&report=1' : ''));
+            const url = cp_url('imageoptimizer/' + utf8btoa(this.list[this.index]) + (last ? '?report=1' : ''));
 
-            this.$axios.post(url).then(response => {
+            this.$axios.post(url).then(response => response.data.report, error => {
 
-                if (last) {
+                if (!error.response || [401, 419].includes(error.response.status)) {
 
-                    this.finish(response.data.report);
+                    throw error;
 
                 }
 
-                else {
+                this.failed++;
+
+            })
+            .then(report => {
+
+                if (!last) {
 
                     this.index++;
                     this.next();
+
+                    return;
+
+                }
+
+                if (this.failed) {
+
+                    Statamic.$toast.error(__('imageoptimizer::cp.progress-failed', { count: this.failed }));
+
+                }
+
+                this.finish(report);
+
+                if (!report) {
+
+                    router.reload({ only: ['report'] });
 
                 }
 
@@ -314,7 +337,6 @@ export default {
 
         progress() {
 
-            // Count the image in progress, so the bar reaches 100%.
             return ((Math.min(this.index + 1, this.total) / this.total) * 100) + '%';
 
         }

@@ -9,6 +9,7 @@ use Arnohoogma\StatamicImageOptimizer\Listeners\OptimizeAsset;
 use Arnohoogma\StatamicImageOptimizer\Listeners\OptimizeGlide;
 use Illuminate\Events\CallQueuedListener;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Statamic\Events\AssetDeleted;
@@ -41,8 +42,8 @@ class ListenersTest extends TestCase
         AssetUploaded::dispatch($this->makeImage(), 'image.png');
         GlideImageGenerated::dispatch('containers/test/image.png/abc/image.png', []);
 
-        Queue::assertPushed(CallQueuedListener::class, fn ($job) => $job->class === OptimizeAsset::class);
-        Queue::assertPushed(CallQueuedListener::class, fn ($job) => $job->class === OptimizeGlide::class);
+        Queue::assertPushed(CallQueuedListener::class, fn ($job) => $job->class === OptimizeAsset::class && $job->timeout === 150);
+        Queue::assertPushed(CallQueuedListener::class, fn ($job) => $job->class === OptimizeGlide::class && $job->timeout === 150);
 
         $this->assertSame(1070, Storage::disk('test')->size('image.png'));
 
@@ -107,6 +108,84 @@ class ListenersTest extends TestCase
         $this->assertFalse(Storage::disk('test')->exists($old));
         $this->assertSame($this->png(2000), Storage::disk('test')->get($new));
         $this->assertSame(2070, Asset::find('test::image.png')->get('imageoptimizer')['original_size']);
+
+    }
+
+    public function test_a_reupload_forgets_the_old_original_when_uploads_are_not_optimized()
+    {
+
+        (new ImageOptimizer)->optimizeAsset($this->makeImage());
+        $old = Asset::find('test::image.png')->get('imageoptimizer')['original'];
+
+        Settings::save(['assets' => false]);
+
+        // The new file Statamic wrote over the asset
+        Storage::disk('test')->put('image.png', $this->png(2000));
+
+        AssetReuploaded::dispatch(Asset::find('test::image.png'), 'image.png');
+
+        $this->assertNull(Asset::find('test::image.png')->get('imageoptimizer'));
+        $this->assertFalse(Storage::disk('test')->exists($old));
+        $this->assertSame($this->png(2000), Storage::disk('test')->get('image.png'));
+
+    }
+
+    public function test_an_upload_keeps_what_was_saved_since_the_event()
+    {
+
+        // What a queue worker gets handed
+        $stale = unserialize(serialize($this->makeImage()));
+
+        Asset::find('test::image.png')->set('alt', 'A cat')->save();
+
+        (new OptimizeAsset)->handle(new AssetUploaded($stale, 'image.png'));
+
+        $this->assertSame('A cat', Asset::find('test::image.png')->get('alt'));
+        $this->assertSame(70, Storage::disk('test')->size('image.png'));
+
+    }
+
+    public function test_a_failing_optimization_does_not_fail_the_upload()
+    {
+
+        Exceptions::fake();
+
+        $asset = $this->makeImage();
+
+        $disk = Storage::disk('test');
+        $failing = \Mockery::mock($disk)->makePartial();
+        $failing->shouldReceive('writeStream')->andThrow(new \RuntimeException('disk down'));
+        Storage::set('test', $failing);
+
+        AssetUploaded::dispatch($asset, 'image.png');
+
+        Storage::set('test', $disk);
+
+        Exceptions::assertReported(fn (\RuntimeException $e) => $e->getMessage() === 'disk down');
+
+        $this->assertSame($this->png(), Storage::disk('test')->get('image.png'));
+
+    }
+
+    public function test_a_failing_optimization_does_not_fail_the_glide_image()
+    {
+
+        Exceptions::fake();
+
+        Storage::disk('glide')->put('containers/test/image.png/abc/image.png', $this->png());
+
+        $disk = Storage::disk('glide');
+        $failing = \Mockery::mock($disk)->makePartial();
+        $failing->shouldReceive('writeStream')->andThrow(new \RuntimeException('disk down'));
+        Storage::set('glide', $failing);
+
+        GlideImageGenerated::dispatch('containers/test/image.png/abc/image.png', []);
+
+        Storage::set('glide', $disk);
+
+        Exceptions::assertReported(fn (\RuntimeException $e) => $e->getMessage() === 'disk down');
+
+        $this->assertSame(1070, Storage::disk('glide')->size('containers/test/image.png/abc/image.png'));
 
     }
 

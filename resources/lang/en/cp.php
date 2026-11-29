@@ -3,7 +3,7 @@
 return [
 
     'title' => 'ImageOptimizer',
-    'description' => 'Optimize all your existing image Assets and clear the Glide cache.',
+    'description' => 'Optimize all your existing image Assets.',
     'report' => 'Savings report',
     'settings' => 'Settings',
     'asset' => 'Optimize Assets',

@@ -116,6 +116,25 @@ class SettingsSaveTest extends TestCase
 
     }
 
+    public function test_only_what_differs_from_the_defaults_is_stored()
+    {
+
+        // setUp saved an optimizer stub
+        $this->resetSettings();
+
+        $this
+            ->actingAs($this->user(['access ImageOptimizer utility', Settings::PERMISSION]))
+            ->patchJson(cp_route('utilities.imageoptimizer.settings'), $this->values([
+                'log' => true,
+                'optimizers' => Settings::DEFAULTS['optimizers'],
+                'paths' => Settings::DEFAULTS['paths'],
+            ]))
+            ->assertOk();
+
+        $this->assertSame(['log' => true], Addon::get(Settings::PACKAGE)->settings()->raw());
+
+    }
+
     public function test_optimizer_rows_are_validated()
     {
 

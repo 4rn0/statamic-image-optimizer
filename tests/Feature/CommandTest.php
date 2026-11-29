@@ -26,6 +26,31 @@ class CommandTest extends TestCase
 
     }
 
+    public function test_it_carries_on_after_an_image_that_fails()
+    {
+
+        $this->makeImage('a.png');
+        $this->makeImage('b.png');
+
+        $disk = Storage::disk('test');
+        $failing = \Mockery::mock($disk)->makePartial();
+        $failing->shouldReceive('writeStream')->withArgs(fn ($path) => $path === 'a.png')->andThrow(new \RuntimeException('disk down'));
+        $failing->shouldReceive('writeStream')->andReturnUsing(fn (...$arguments) => $disk->writeStream(...$arguments));
+        Storage::set('test', $failing);
+
+        $this->artisan('statamic:optimize:images', ['--no-clear' => true])
+            ->expectsOutput('1 image Assets could not be optimized:')
+            ->expectsOutput('test::a.png: disk down')
+            ->assertFailed();
+
+        Storage::set('test', $disk);
+
+        $this->assertSame(1070, Storage::disk('test')->size('a.png'));
+        $this->assertSame(70, Storage::disk('test')->size('b.png'));
+        $this->assertSame(1, Report::get()['totals']['optimized']);
+
+    }
+
     public function test_dry_run_lists_images_without_touching_them()
     {
 

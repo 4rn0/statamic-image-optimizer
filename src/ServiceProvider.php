@@ -14,6 +14,7 @@ use Arnohoogma\StatamicImageOptimizer\Listeners\DeleteOriginal;
 use Arnohoogma\StatamicImageOptimizer\Listeners\OptimizeAsset;
 use Arnohoogma\StatamicImageOptimizer\Listeners\OptimizeGlide;
 use Arnohoogma\StatamicImageOptimizer\UpdateScripts\ImportPublishedConfig;
+use Illuminate\Support\Facades\Route;
 use Statamic\Providers\AddonServiceProvider;
 use Statamic\Events\AssetContainerBlueprintFound;
 use Statamic\Events\AssetDeleted;
@@ -78,8 +79,20 @@ class ServiceProvider extends AddonServiceProvider
         $this->loadTranslationsFrom(__DIR__ . '/../resources/lang', 'imageoptimizer');
         $this->publishes([__DIR__ . '/../resources/lang' => lang_path('vendor/imageoptimizer')], 'imageoptimizer-lang');
 
-		$this->createUtility();
-		$this->registerPermission();
+        $this->createUtility();
+        $this->registerPermission();
+
+        // One image takes permission to edit that asset, not the utility.
+        $this->registerCpRoutes(function () {
+
+            Route::prefix('imageoptimizer')->name('imageoptimizer.')->group(function () {
+
+                Route::post('/{encoded_asset}', [ImageOptimizerController::class, 'optimize'])->name('optimize');
+                Route::post('/{encoded_asset}/revert', [ImageOptimizerController::class, 'revert'])->name('revert');
+
+            });
+
+        });
 
         if (class_exists(\Arnohoogma\StatamicCpBar\Facades\CpBar::class)) {
             \Arnohoogma\StatamicCpBar\Facades\CpBar::extend(CpBar::class);
@@ -104,8 +117,8 @@ class ServiceProvider extends AddonServiceProvider
 
     }
 
-	private function createUtility()
-	{
+    private function createUtility()
+    {
 
         Utility::extend(function() {
 
@@ -124,13 +137,10 @@ class ServiceProvider extends AddonServiceProvider
                 $router->get('/run/{run}', [ImageOptimizerController::class, 'progress'])->name('progress');
                 $router->patch('/settings', [ImageOptimizerController::class, 'saveSettings'])->name('settings');
                 $router->get('/report.csv', [ImageOptimizerController::class, 'export'])->name('export');
-                $router->post('/{encoded_asset}', [ImageOptimizerController::class, 'optimize'])->name('optimize');
-                $router->post('/{encoded_asset}/revert', [ImageOptimizerController::class, 'revert'])->name('revert');
 
             });
         });
 
-	}
-
+    }
 
 }

@@ -8,24 +8,21 @@ use Arnohoogma\StatamicImageOptimizer\Settings;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Statamic\Events\AssetUploaded;
 use Statamic\Events\AssetReuploaded;
+use Statamic\Facades\Asset;
 
 class OptimizeAsset implements ShouldQueue
 {
 
+    // Two optimizers of 60 seconds each, plus waiting for the lock.
+    public $timeout = 150;
+
     public function handle(AssetUploaded|AssetReuploaded $event)
     {
 
-        $asset = $event->asset;
+        // The event carries a serialized copy; saving it would undo later changes.
+        $asset = Asset::find($event->asset->id());
 
-        if (!$asset->isImage()) {
-
-            return;
-
-        }
-
-        if (!Settings::get('assets', $asset->container())) {
-
-            Report::touch();
+        if (!$asset?->isImage()) {
 
             return;
 
@@ -34,14 +31,39 @@ class OptimizeAsset implements ShouldQueue
         $optimizer = new ImageOptimizer();
 
         // A reupload is a new file.
-        if ($event instanceof AssetReuploaded) {
+        $reset = $event instanceof AssetReuploaded && $asset->get('imageoptimizer');
+
+        if ($reset) {
 
             $optimizer->deleteOriginal($asset);
             $asset->remove('imageoptimizer');
 
         }
 
-        $optimizer->optimizeAsset($asset);
+        if (!Settings::get('assets')) {
+
+            if ($reset) {
+
+                $asset->save();
+
+            }
+
+            Report::touch();
+
+            return;
+
+        }
+
+        try {
+
+            $optimizer->optimizeAsset($asset);
+
+        } catch (\Throwable $e) {
+
+            // The upload itself went fine.
+            report($e);
+
+        }
 
     }
 

@@ -35,7 +35,7 @@ class ImageOptimizerCommand extends Command
     /**
      * Execute the console command.
      *
-     * @return void
+     * @return int|void
      */
     public function handle()
     {
@@ -52,12 +52,22 @@ class ImageOptimizerCommand extends Command
         }
 
         $optimizer = new ImageOptimizer();
+        $failed = [];
 
         $this->output->progressStart( $assets->count() );
 
         foreach ($assets as $asset) {
 
-            $optimizer->optimizeAsset($asset);
+            try {
+
+                $optimizer->optimizeAsset($asset);
+
+            } catch (\Throwable $e) {
+
+                $failed[] = $asset->id() . ': ' . $e->getMessage();
+
+            }
+
             $this->output->progressAdvance();
 
         }
@@ -70,7 +80,21 @@ class ImageOptimizerCommand extends Command
 
         if (!$this->option('no-clear')) {
 
-    	    $this->call('statamic:glide:clear');
+            $this->call('statamic:glide:clear');
+
+        }
+
+        if ($failed) {
+
+            $this->error(count($failed) . ' image Assets could not be optimized:');
+
+            foreach ($failed as $line) {
+
+                $this->line($line);
+
+            }
+
+            return self::FAILURE;
 
         }
 

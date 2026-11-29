@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.2.0
+
+### Changed
+- An image that got smaller and has no kept original (discarded, *Keep originals* off, or optimized before 2.0) is not optimized again. Another run would start from the optimized file and stack quality loss, which is what the kept original prevents for every other image.
+- The CSV export only lists the containers the user may view.
+- Optimizing or reverting one image from the asset editor takes permission to edit that asset, like the actions in the asset browser; the utility permission is no longer needed. The panel hides its buttons for users who may not edit the asset, and *Optimize again* when another run would do nothing.
+- The Glide cache of an image is cleared whenever an optimization replaces its file, whichever way it was started. A bulk run from the utility no longer clears the whole Glide cache; `please optimize:images` still does, unless `--no-clear` is given.
+- An image whose optimizer is missing or cannot run is no longer marked as optimized, so *Optimize new* and `--only-new` pick it up once the tool works. Images of a type without an optimizer (AVIF) are marked as before.
+- The settings form only stores values that differ from the defaults, so improved default optimizers in a later version reach sites that save the form from now on. Optimizers saved by an earlier version stay as they were saved.
+- Animated PNGs are left alone; pngquant kept only their first frame.
+- The optimization jobs and queued listeners allow themselves 150 seconds instead of the worker's default of 60, and the lock on an asset is held for up to 180 seconds. Set `retry_after` of the queue connection above 150.
+- A bulk run without a queue and `please optimize:images` carry on after an image that fails and report the failures at the end; the command then exits with a non-zero status.
+
+### Fixed
+- Reuploading an image while *Optimize Assets* is off left the statistics and the kept original of the previous file in place, so *Revert* and *Optimize again* put the previous image back over the new one. A reupload now always forgets them.
+- On a site with a queue, optimizing an upload saved the asset as it was at upload time, undoing an alt text or focal point saved before the job ran. The listener reads the asset again first.
+- A failing optimization (a disk error, a lock that times out) no longer fails the upload or the Glide image; the error is reported and the file is left as it is.
+- On servers where `proc_open` is disabled, the utility page and every upload failed with an exception. The optimizers are now marked as unable to run and skipped.
+- *Discard original* waits for a running optimization of the same asset.
+- A bulk run counts failed images on the database cache store too.
+
 ## 2.1.0
 
 ### Changed

@@ -77,7 +77,7 @@ class ReportTest extends TestCase
         (new ImageOptimizer)->optimizeAsset($this->makeImage('a.png'));
         $this->makeImage('b.png');
 
-        $rows = iterator_to_array(Report::rows(), false);
+        $rows = iterator_to_array(Report::rows(AssetContainer::all()), false);
 
         $this->assertCount(2, $rows);
         $this->assertSame('a.png', $rows[0]['path']);

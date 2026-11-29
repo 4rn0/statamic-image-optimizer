@@ -37,7 +37,7 @@ class UtilityTest extends TestCase
     private function optimizeUrl($id, $query = '')
     {
 
-        return cp_route('utilities.imageoptimizer.optimize', base64_encode($id)) . $query;
+        return cp_route('imageoptimizer.optimize', base64_encode($id)) . $query;
 
     }
 
@@ -96,17 +96,30 @@ class UtilityTest extends TestCase
 
     }
 
-    public function test_it_requires_the_utility_permission()
+    public function test_one_image_does_not_take_the_utility_permission()
     {
 
         $this->makeImage();
 
-        $this
-            ->actingAs($this->user(['edit test assets']))
-            ->postJson($this->optimizeUrl('test::image.png'))
-            ->assertForbidden();
+        $user = $this->user(['view test assets', 'edit test assets']);
 
-        $this->assertSame(1070, Storage::disk('test')->size('image.png'));
+        $this
+            ->actingAs($user)
+            ->postJson($this->optimizeUrl('test::image.png'))
+            ->assertOk();
+
+        $this->assertSame(70, Storage::disk('test')->size('image.png'));
+
+        $this
+            ->actingAs($user)
+            ->postJson(cp_route('imageoptimizer.revert', base64_encode('test::image.png')))
+            ->assertOk()
+            ->assertJsonPath('reverted', true);
+
+        $this
+            ->actingAs($user)
+            ->getJson(cp_route('utilities.imageoptimizer.images', ['only' => 'all']))
+            ->assertForbidden();
 
     }
 
@@ -141,7 +154,7 @@ class UtilityTest extends TestCase
 
     }
 
-    public function test_it_clears_the_glide_cache_of_that_asset_when_asked()
+    public function test_it_clears_the_glide_cache_of_that_asset()
     {
 
         Event::fake([GlideAssetCacheCleared::class]);
@@ -150,7 +163,7 @@ class UtilityTest extends TestCase
 
         $this
             ->actingAs($this->super())
-            ->postJson($this->optimizeUrl('test::image.png', '?clearcache=1'))
+            ->postJson($this->optimizeUrl('test::image.png'))
             ->assertOk();
 
         Event::assertDispatched(GlideAssetCacheCleared::class, fn ($event) => $event->asset->id() === 'test::image.png');
@@ -164,7 +177,7 @@ class UtilityTest extends TestCase
 
         $this
             ->actingAs($this->user(['access ImageOptimizer utility', 'edit test assets']))
-            ->postJson(cp_route('utilities.imageoptimizer.revert', base64_encode('test::image.png')))
+            ->postJson(cp_route('imageoptimizer.revert', base64_encode('test::image.png')))
             ->assertOk()
             ->assertJsonPath('reverted', true)
             ->assertJsonPath('asset.data.values.imageoptimizer', null);
@@ -180,7 +193,7 @@ class UtilityTest extends TestCase
 
         $this
             ->actingAs($this->user(['access ImageOptimizer utility']))
-            ->postJson(cp_route('utilities.imageoptimizer.revert', base64_encode('test::image.png')))
+            ->postJson(cp_route('imageoptimizer.revert', base64_encode('test::image.png')))
             ->assertForbidden();
 
         $this->assertSame(70, Storage::disk('test')->size('image.png'));
@@ -194,7 +207,7 @@ class UtilityTest extends TestCase
 
         $this
             ->actingAs($this->super())
-            ->postJson(cp_route('utilities.imageoptimizer.revert', base64_encode('test::image.png')))
+            ->postJson(cp_route('imageoptimizer.revert', base64_encode('test::image.png')))
             ->assertOk()
             ->assertJsonPath('reverted', false)
             ->assertJsonPath('asset.data.values.imageoptimizer.original_size', 2000);
@@ -293,14 +306,21 @@ class UtilityTest extends TestCase
         (new ImageOptimizer)->optimizeAsset($this->makeImage('a.png'));
         $this->makeImage('b.png');
 
+        // A container this user may not view
+        Storage::fake('other');
+        \Statamic\Facades\AssetContainer::make('other')->disk('other')->save();
+        Storage::disk('other')->put('c.png', $this->png());
+        \Statamic\Facades\AssetContainer::find('other')->makeAsset('c.png')->save();
+
         $response = $this
-            ->actingAs($this->user(['access ImageOptimizer utility']))
+            ->actingAs($this->user(['access ImageOptimizer utility', 'view test assets']))
             ->get(cp_route('utilities.imageoptimizer.export'))
             ->assertOk()
             ->assertHeader('content-type', 'text/csv; charset=UTF-8');
 
         $lines = explode("\n", trim($response->streamedContent()));
 
+        $this->assertCount(3, $lines);
         $this->assertSame('container,path,original_size,current_size,saved,percent,optimized_at,original_kept', $lines[0]);
         $this->assertStringStartsWith('test,a.png,1070,70,1000,93.46,', $lines[1]);
         $this->assertStringEndsWith(',yes', $lines[1]);
@@ -347,6 +367,9 @@ class UtilityTest extends TestCase
 
         Queue::assertPushed(OptimizeAssetJob::class, fn ($job) => $job->assetId === 'test::a.png' && $job->run === $response->json('run'));
         Queue::assertPushed(OptimizeAssetJob::class, 1);
+
+        // The database cache store cannot increment a key that is not there.
+        $this->assertSame(0, Cache::get('imageoptimizer::run::' . $response->json('run') . '::failed'));
 
         $this
             ->actingAs($this->super())
@@ -403,7 +426,7 @@ class UtilityTest extends TestCase
             ->assertJsonPath('report.totals.current_size', 140);
 
         $this->assertSame(70, Storage::disk('test')->size('a.png'));
-        $this->assertTrue(Cache::has('imageoptimizer::run::' . $run . '::cleared'));
+        $this->assertTrue(Cache::has('imageoptimizer::run::' . $run . '::reported'));
 
     }
 
@@ -508,7 +531,26 @@ class UtilityTest extends TestCase
 
         $this->assertSame('image_optimizer', $field['type']);
         $this->assertSame('computed', $field['visibility']);
+        $this->assertTrue($field['hide_display']);
         $this->assertSame('test::image.png', $field['asset']);
+        $this->assertTrue($field['editable']);
+
+    }
+
+    public function test_the_panel_knows_who_may_not_edit_the_asset()
+    {
+
+        $this->makeImage();
+
+        $response = $this
+            ->actingAs($this->user(['view test assets']))
+            ->getJson(cp_route('assets.show', base64_encode('test::image.png')))
+            ->assertOk()
+            ->json('data.blueprint.tabs');
+
+        $field = collect($response)->pluck('sections')->flatten(1)->pluck('fields')->flatten(1)->firstWhere('handle', 'imageoptimizer');
+
+        $this->assertFalse($field['editable']);
 
     }
 

@@ -83,7 +83,7 @@ class ImportPublishedConfigTest extends TestCase
     public function test_it_never_overwrites_saved_settings()
     {
 
-        Settings::save(['assets' => true]);
+        Settings::save(['log' => true]);
         $this->publish(['assets' => false]);
 
         $this->import();

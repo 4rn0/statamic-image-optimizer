@@ -20,7 +20,7 @@
         "php": "^8.3",
         "ext-fileinfo": "*",
         "statamic/cms": "^6.5",
-        "symfony/process": "^7.0"
+        "symfony/process": "^7.0|^8.0"
     },
     "require-dev": {
         "orchestra/testbench": "^10.8",

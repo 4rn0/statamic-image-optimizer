@@ -29,12 +29,12 @@ class CpBar
             $this->collect($page->toAugmentedCollection(), $images);
         }
 
-        // An overview gets its images from the template, so look at what the page renders. Only <main>, not the layout.
+        // An overview gets its images from the template: read the rendered <main>.
         if ($images->isEmpty() || $page instanceof LocalizedTerm || ($page && Collection::findByMount($page))) {
             $request = Request::create($context->url);
             $cacher = app(Cacher::class);
 
-            // The page was loaded a moment ago, so the static cache has it. Local certificates (Herd, Valet) don't match the host.
+            // Just loaded, so statically cached. Local certificates (Herd, Valet) don't match the host.
             $html = $cacher->hasCachedPage($request)
                 ? $cacher->getCachedPage($request)->content
                 : Http::withOptions(['verify' => ! app()->isLocal()])->get($context->url)->body();
@@ -140,7 +140,7 @@ class CpBar
             return null;
         }
 
-        // Through the route: asset/{base64 of container/path}/{filename}. From the cache: containers/{container}/{path}/{hash}/{filename}.
+        // Route: asset/{base64 container/path}/{file}. Cache: containers/{container}/{path}/{hash}/{file}.
         $segments = explode('/', Str::after($path, $glide));
 
         return match ($segments[0]) {
@@ -156,10 +156,7 @@ class CpBar
 
         if (config('queue.default') === 'sync') {
 
-            $assets->each(function ($asset) {
-                (new ImageOptimizer)->optimizeAsset($asset);
-                Glide::clearAsset($asset);
-            });
+            $assets->each(fn ($asset) => (new ImageOptimizer)->optimizeAsset($asset));
 
             return ['reload' => true];
 

@@ -2,6 +2,8 @@
 
     <div class="text-sm leading-tight">
 
+        <ui-label :text="__('imageoptimizer::cp.title')" class="mb-1.5" />
+
         <div v-if="busy" class="flex items-center gap-2 text-gray-500 dark:text-gray-400">
             <ui-icon name="loading" class="size-4" />
             <span>{{ __('imageoptimizer::cp.' + busy) }}...</span>
@@ -11,18 +13,17 @@
 
             <div v-if="data && data.original_size" class="space-y-1">
                 <div class="text-gray-700 dark:text-gray-200">
-                    <span class="text-gray-500 dark:text-gray-400">{{ __('imageoptimizer::cp.original') }}:</span>
-                    <span class="font-medium">{{ getBytes(data.original_size) }}</span>
+                    <span class="text-gray-500 dark:text-gray-400">{{ __('imageoptimizer::cp.original') }}:</span> <span class="font-medium">{{ getBytes(data.original_size) }}</span>
                 </div>
                 <div class="text-gray-700 dark:text-gray-200">
-                    <span class="text-gray-500 dark:text-gray-400">{{ __('imageoptimizer::cp.reduced') }}:</span>
-                    <span class="font-medium text-green-600 dark:text-emerald-300">{{ getBytes(savings) }} ({{ percentage }}%)</span>
+                    <span class="text-gray-500 dark:text-gray-400">{{ __('imageoptimizer::cp.reduced') }}:</span> <span class="font-medium text-green-600 dark:text-emerald-300">{{ getBytes(savings) }} ({{ percentage }}%)</span>
                 </div>
                 <p class="text-xs text-gray-500 dark:text-gray-400">
                     {{ data.original ? __('imageoptimizer::cp.original-kept') : __('imageoptimizer::cp.original-none') }}
                 </p>
-                <div class="flex gap-2 mt-2">
+                <div v-if="config.editable && (repeatable || data.original)" class="flex gap-2 mt-2">
                     <ui-button
+                        v-if="repeatable"
                         size="sm"
                         @click="optimize"
                         :text="__('imageoptimizer::cp.optimize-again')"
@@ -36,11 +37,10 @@
                 </div>
             </div>
 
-            <!-- Never optimized, or edited since -->
             <div v-else class="space-y-1">
                 <p class="text-gray-500 dark:text-gray-400">{{ __('imageoptimizer::cp.not-optimized') }}</p>
                 <p v-if="data && data.original" class="text-xs text-gray-500 dark:text-gray-400">{{ __('imageoptimizer::cp.original-kept') }}</p>
-                <div class="flex gap-2 mt-2">
+                <div v-if="config.editable" class="flex gap-2 mt-2">
                     <ui-button
                         size="sm"
                         @click="optimize"
@@ -80,7 +80,6 @@ export default {
 
         return {
 
-            // Computed field: the editor never saves it back.
             data: this.value || null,
 
             busy: null
@@ -93,13 +92,13 @@ export default {
 
         optimize() {
 
-            this.request('optimizing', cp_url('utilities/imageoptimizer/' + utf8btoa(this.config.asset) + '?clearcache=1'));
+            this.request('optimizing', cp_url('imageoptimizer/' + utf8btoa(this.config.asset)));
 
         },
 
         revert() {
 
-            this.request('reverting', cp_url('utilities/imageoptimizer/' + utf8btoa(this.config.asset) + '/revert'), response => {
+            this.request('reverting', cp_url('imageoptimizer/' + utf8btoa(this.config.asset) + '/revert'), response => {
 
                 if (!response.data.reverted) {
                     Statamic.$toast.error(__('imageoptimizer::cp.revert-missing'));
@@ -120,10 +119,8 @@ export default {
                 this.data = asset.values.imageoptimizer || null;
                 this.busy = null;
 
-                // New bytes, so other addons' fields on this asset are stale.
                 Statamic.$events.$emit('asset.saved', asset);
 
-                // Same URLs, new bytes.
                 bustImages([asset.preview, asset.thumbnail].filter(Boolean));
 
                 if (then) then(response);
@@ -145,6 +142,11 @@ export default {
         savings: function() {
             if (!this.data) return 0;
             return this.data.original_size - this.data.current_size;
+        },
+
+        repeatable: function() {
+            if (this.data.edited) return false;
+            return !!this.data.original || this.savings <= 0;
         },
 
         percentage: function() {
